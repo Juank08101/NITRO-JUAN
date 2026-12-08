@@ -27,11 +27,10 @@ st.title("⚡ NITRO JUAN FOREX")
 st.subheader("Analizador de EUR/USD - Temporalidad 1 minuto")
 
 st.warning(
-    "Modo de pruebas históricas. Las señales no son "
+    "Simulación con datos históricos. Las señales no son "
     "predicciones seguras ni operaciones en vivo."
 )
 
-# Cargar archivo histórico
 archivo = Path(
     "download/eurusd-m1-bid-2025-01-01-2026-01-01.csv"
 )
@@ -50,7 +49,7 @@ def cargar_datos(archivo_csv):
     if not all(col in df.columns for col in columnas):
         raise ValueError("El CSV no tiene las columnas esperadas.")
 
-    for col in ["open", "high", "low", "close", "timestamp"]:
+    for col in columnas:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
     df = df.dropna(subset=columnas)
@@ -58,12 +57,72 @@ def cargar_datos(archivo_csv):
     df = df.drop_duplicates(subset=["timestamp"])
 
     df["fecha"] = pd.to_datetime(
-        df["timestamp"],
-        unit="ms",
-        utc=True
+        df["timestamp"], unit="ms", utc=True
     )
 
     return df.reset_index(drop=True)
+
+def calcular_indicadores(df):
+    df = df.copy()
+
+    df["EMA50"] = df["close"].ewm(
+        span=50, adjust=False
+    ).mean()
+
+    ema12 = df["close"].ewm(
+        span=12, adjust=False
+    ).mean()
+
+    ema26 = df["close"].ewm(
+        span=26, adjust=False
+    ).mean()
+
+    df["MACD"] = ema12 - ema26
+
+    df["MACD_SIGNAL"] = df["MACD"].ewm(
+        span=9, adjust=False
+    ).mean()
+
+    cambio = df["close"].diff()
+
+    ganancias = cambio.clip(lower=0).ewm(
+        alpha=1/14, adjust=False, min_periods=14
+    ).mean()
+
+    perdidas = (-cambio.clip(upper=0)).ewm(
+        alpha=1/14, adjust=False, min_periods=14
+    ).mean()
+
+    rs = ganancias / perdidas.replace(0, float("nan"))
+    df["RSI"] = 100 - (100 / (1 + rs))
+
+    df.loc[
+        (perdidas == 0) & (ganancias > 0), "RSI"
+    ] = 100
+
+    df.loc[
+        (perdidas == 0) & (ganancias == 0), "RSI"
+    ] = 50
+
+    call = (
+        (df["close"] > df["EMA50"]) &
+        (df["MACD"] > df["MACD_SIGNAL"]) &
+        (df["RSI"] >= 50) &
+        (df["RSI"] <= 70)
+    )
+
+    put = (
+        (df["close"] < df["EMA50"]) &
+        (df["MACD"] < df["MACD_SIGNAL"]) &
+        (df["RSI"] >= 30) &
+        (df["RSI"] <= 50)
+    )
+
+    df["senal"] = "ESPERAR"
+    df.loc[call, "senal"] = "CALL"
+    df.loc[put, "senal"] = "PUT"
+
+    return df
 
 if subida is not None:
     datos = cargar_datos(subida)
@@ -73,78 +132,33 @@ else:
     datos = None
 
 if datos is None:
-    st.info(
-        "Sube el archivo EUR/USD CSV para comenzar el análisis."
-    )
+    st.info("Sube el archivo EUR/USD CSV para comenzar.")
 else:
-    # Indicadores técnicos
-    datos["EMA50"] = datos["close"].ewm(
-        span=50,
-        adjust=False
-    ).mean()
+    datos = calcular_indicadores(datos)
 
-    ema12 = datos["close"].ewm(
-        span=12,
-        adjust=False
-    ).mean()
+    st.divider()
+    st.header("📊 Análisis histórico EUR/USD")
 
-    ema26 = datos["close"].ewm(
-        span=26,
-        adjust=False
-    ).mean()
+    ultimo = datos.iloc[-1]
 
-    datos["MACD"] = ema12 - ema26
+    st.caption(f"Última vela: {ultimo['fecha']}")
 
-    datos["MACD_SIGNAL"] = datos["MACD"].ewm(
-        span=9,
-        adjust=False
-    ).mean()
+    c1, c2, c3 = st.columns(3)
 
-    cambio = datos["close"].diff()
-
-    ganancias = cambio.clip(lower=0).ewm(
-        alpha=1/14,
-        adjust=False,
-        min_periods=14
-    ).mean()
-
-    perdidas = (-cambio.clip(upper=0)).ewm(
-        alpha=1/14,
-        adjust=False,
-        min_periods=14
-    ).mean()
-
-    rs = ganancias / perdidas.replace(0, float("nan"))
-
-    datos["RSI"] = 100 - (100 / (1 + rs))
-
-    datos.loc[
-        (perdidas == 0) & (ganancias > 0),
-        "RSI"
-    ] = 100
-
-    # Reglas de análisis
-    condiciones_call = (
-        (datos["close"] > datos["EMA50"]) &
-        (datos["MACD"] > datos["MACD_SIGNAL"]) &
-        (datos["RSI"] >= 50) &
-        (datos["RSI"] <= 70)
+    c1.metric("Precio de cierre", f"{ultimo['close']:.5f}")
+    c2.metric(
+        "RSI",
+        f"{ultimo['RSI']:.2f}"
+        if pd.notna(ultimo["RSI"]) else "Calculando"
     )
+    c3.metric("MACD", f"{ultimo['MACD']:.6f}")
 
-    condiciones_put = (
-        (datos["close"] < datos["EMA50"]) &
-        (datos["MACD"] < datos["MACD_SIGNAL"]) &
-        (datos["RSI"] >= 30) &
-        (datos["RSI"] <= 50)
-    )
+    st.subheader("Historial del precio")
+    grafico = datos.tail(500).set_index("fecha")
+    st.line_chart(grafico["close"])
 
-    datos["senal"] = "ESPERAR"
-    datos.loc[condiciones_call, "senal"] = "CALL"
-    datos.loc[condiciones_put, "senal"] = "PUT"
-
-    # Evaluar movimiento de la siguiente vela
+    # Evaluación histórica
     datos["siguiente_cierre"] = datos["close"].shift(-1)
-
     datos["resultado"] = "SIN EVALUAR"
 
     call = datos["senal"] == "CALL"
@@ -175,47 +189,6 @@ else:
         "resultado"
     ] = "EMPATE"
 
-    datos.loc[
-        datos["siguiente_cierre"].isna(),
-        "resultado"
-    ] = "SIN EVALUAR"
-
-    # Panel
-    st.divider()
-    st.header("📊 Análisis histórico EUR/USD")
-
-    st.caption(
-        f"Última vela del archivo: "
-        f"{datos['fecha'].iloc[-1]}"
-    )
-
-    ultimo = datos.iloc[-1]
-
-    c1, c2, c3 = st.columns(3)
-
-    c1.metric(
-        "Precio de cierre",
-        f"{ultimo['close']:.5f}"
-    )
-
-    c2.metric(
-        "RSI",
-        f"{ultimo['RSI']:.2f}"
-        if pd.notna(ultimo["RSI"]) else "Calculando"
-    )
-
-    c3.metric(
-        "MACD",
-        f"{ultimo['MACD']:.6f}"
-    )
-
-    st.subheader("Historial del precio")
-
-    grafico = datos.tail(500).set_index("fecha")
-    st.line_chart(grafico["close"])
-
-    st.subheader("Resultados de la estrategia")
-
     evaluadas = datos[
         datos["resultado"].isin(["ACIERTO", "FALLO", "EMPATE"])
     ]
@@ -225,35 +198,112 @@ else:
     empates = (evaluadas["resultado"] == "EMPATE").sum()
 
     total = aciertos + fallos
+    precision = aciertos / total * 100 if total else 0
 
-    precision = (
-        aciertos / total * 100
-        if total > 0 else 0
-    )
+    st.subheader("Resultados de la estrategia")
 
     m1, m2, m3, m4 = st.columns(4)
-
     m1.metric("Señales evaluadas", len(evaluadas))
     m2.metric("Aciertos", int(aciertos))
     m3.metric("Fallos", int(fallos))
     m4.metric("Precisión histórica", f"{precision:.2f}%")
 
     st.caption(
-        "La precisión compara el sentido de la señal con el "
-        "cierre de la vela siguiente. No incluye spreads, "
-        "empates, pagos de IQ Option ni deslizamientos."
+        "El cálculo no incluye pagos de IQ Option, spreads, "
+        "deslizamientos ni otros costes."
     )
 
     st.subheader("Últimas señales históricas")
-
     tabla = datos[
         ["fecha", "close", "RSI", "MACD", "senal", "resultado"]
     ].tail(30).sort_values("fecha", ascending=False)
 
-    st.dataframe(
-        tabla,
-        use_container_width=True,
-        hide_index=True
+    st.dataframe(tabla, use_container_width=True, hide_index=True)
+
+    # Simulador de siguiente vela
+    st.divider()
+    st.header("⏱️ Simulador de velas históricas")
+    st.write(
+        "Avanza una vela de un minuto para revisar la señal "
+        "que generan los datos disponibles hasta ese momento."
+    )
+
+    if "indice_simulacion" not in st.session_state:
+        st.session_state.indice_simulacion = min(100, len(datos) - 2)
+
+    max_indice = len(datos) - 2
+    st.session_state.indice_simulacion = min(
+        st.session_state.indice_simulacion, max_indice
+    )
+
+    col_a, col_b, col_c = st.columns(3)
+
+    with col_a:
+        if st.button("⏮️ Reiniciar simulación"):
+            st.session_state.indice_simulacion = min(100, max_indice)
+            st.rerun()
+
+    with col_b:
+        if st.button("▶️ Analizar siguiente vela"):
+            if st.session_state.indice_simulacion < max_indice:
+                st.session_state.indice_simulacion += 1
+            st.rerun()
+
+    with col_c:
+        if st.button("⏭️ Avanzar 5 velas"):
+            st.session_state.indice_simulacion = min(
+                st.session_state.indice_simulacion + 5,
+                max_indice
+            )
+            st.rerun()
+
+    indice = st.session_state.indice_simulacion
+    vela = datos.iloc[indice]
+    siguiente = datos.iloc[indice + 1]
+
+    st.caption(
+        f"Vela analizada: {indice + 1:,} de {len(datos):,} "
+        f" | Fecha: {vela['fecha']}"
+    )
+
+    senal = vela["senal"]
+
+    if senal == "CALL":
+        st.success("🟢 SEÑAL SIMULADA: CALL")
+        explicacion = "Precio sobre EMA50, MACD por encima de su señal y RSI entre 50 y 70."
+    elif senal == "PUT":
+        st.error("🔴 SEÑAL SIMULADA: PUT")
+        explicacion = "Precio bajo EMA50, MACD por debajo de su señal y RSI entre 30 y 50."
+    else:
+        st.warning("🟡 SEÑAL SIMULADA: ESPERAR")
+        explicacion = "No se cumplen todas las condiciones de la estrategia."
+
+    st.write("**Motivo:**", explicacion)
+
+    a, b, c = st.columns(3)
+    a.metric("Cierre", f"{vela['close']:.5f}")
+    b.metric("RSI", f"{vela['RSI']:.2f}" if pd.notna(vela["RSI"]) else "N/D")
+    c.metric("MACD", f"{vela['MACD']:.6f}")
+
+    st.write(f"**EMA50:** {vela['EMA50']:.5f}")
+    st.write(f"**MACD señal:** {vela['MACD_SIGNAL']:.6f}")
+
+    # Resultado conocido de la vela siguiente, solo para aprendizaje
+    if senal == "ESPERAR":
+        st.info("No se abrió ninguna operación simulada.")
+    elif siguiente["close"] > vela["close"]:
+        resultado_simulado = "ACIERTO" if senal == "CALL" else "FALLO"
+        st.write(f"**Resultado de la vela siguiente:** {resultado_simulado}")
+    elif siguiente["close"] < vela["close"]:
+        resultado_simulado = "ACIERTO" if senal == "PUT" else "FALLO"
+        st.write(f"**Resultado de la vela siguiente:** {resultado_simulado}")
+    else:
+        st.write("**Resultado de la vela siguiente:** EMPATE")
+
+    st.caption(
+        "La señal se calcula con la vela seleccionada y las anteriores. "
+        "El resultado de la vela siguiente se muestra únicamente como "
+        "dato histórico después de esa vela; no es una predicción."
     )
 
 # Chat inteligente
