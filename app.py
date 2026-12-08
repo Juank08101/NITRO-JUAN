@@ -53,12 +53,14 @@ if pregunta:
             with st.spinner("NITRO JUAN está pensando..."):
 
                 respuesta = cliente.responses.create(
-                    model="gpt-4.1-mini",
+                    model="gpt-4o-mini",
                     instructions=(
                         "Eres NITRO JUAN, un asistente inteligente, "
-                        "amable y útil. Responde siempre en español."
+                        "amable y útil. Responde siempre en español. "
+                        "Procura responder de forma clara y breve."
                     ),
-                    input=st.session_state.mensajes
+                    input=st.session_state.mensajes[-10:],
+                    max_output_tokens=500
                 )
 
                 texto = respuesta.output_text
