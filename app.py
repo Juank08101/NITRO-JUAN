@@ -1,4 +1,5 @@
 
+import math
 import streamlit as st
 import pandas as pd
 import requests
@@ -43,6 +44,17 @@ except Exception:
     API_KEY = ""
 
 # ==================================================
+# ACTUALIZACION DE PANTALLA
+# ==================================================
+
+# Actualiza la pantalla cada segundo para el contador.
+# Los datos del mercado tienen su propia cache de 110 segundos.
+st_autorefresh(
+    interval=1000,
+    key="nitro_actualizacion"
+)
+
+# ==================================================
 # CONFIGURAR VENCIMIENTO
 # ==================================================
 
@@ -56,12 +68,6 @@ vencimiento = st.sidebar.selectbox(
 )
 
 st.sidebar.caption("Las operaciones son simuladas.")
-
-# Actualización cada 2 minutos
-st_autorefresh(
-    interval=120000,
-    key="nitro_actualizacion"
-)
 
 # ==================================================
 # ESTADO DE LA SESION
@@ -82,7 +88,6 @@ if "ultima_senal_registrada" not in st.session_state:
 if "mensajes" not in st.session_state:
     st.session_state.mensajes = []
 
-# NUEVO: historial de alertas
 if "alertas_nitro" not in st.session_state:
     st.session_state.alertas_nitro = []
 
@@ -146,7 +151,7 @@ def obtener_velas(api_key):
         .reset_index(drop=True)
     )
 
-    # No utilizar la vela que todavía se está formando
+    # No utilizar la vela que todavía se está formando.
     ahora = pd.Timestamp.now(tz="UTC")
 
     df = df[
@@ -308,7 +313,7 @@ def registrar_senales(df, vencimiento):
         if senal not in ["CALL", "PUT"]:
             continue
 
-        # Evitar señales iguales consecutivas
+        # Evitar señales iguales consecutivas.
         if senal == ultima_senal:
             continue
 
@@ -330,7 +335,6 @@ def registrar_senales(df, vencimiento):
 
         ids_existentes.add(identificador)
 
-        # NUEVO: guardar alerta de la señal recién registrada
         alerta = {
             "id": identificador,
             "fecha": fecha.strftime("%Y-%m-%d %H:%M UTC"),
@@ -475,13 +479,13 @@ try:
 
     datos = calcular_indicadores(datos)
 
-    # Primero resolver operaciones pendientes
+    # Resolver operaciones pendientes.
     resolver_operaciones(datos)
 
-    # Después registrar señales nuevas
+    # Registrar señales nuevas.
     alertas_nuevas = registrar_senales(datos, vencimiento)
 
-    # NUEVO: mostrar notificaciones solo para señales nuevas
+    # Mostrar notificaciones solo para señales nuevas.
     for alerta in alertas_nuevas:
         if alerta["senal"] == "CALL":
             st.toast(
@@ -496,7 +500,7 @@ try:
 
         st.session_state.alertas_nitro.insert(0, alerta)
 
-    # Guardar solamente las últimas 20 alertas
+    # Guardar solamente las últimas 20 alertas.
     st.session_state.alertas_nitro = (
         st.session_state.alertas_nitro[:20]
     )
@@ -542,7 +546,47 @@ try:
     )
 
     # ==================================================
-    # NUEVO: CENTRO DE ALERTAS
+    # CONTADOR PARA LA SIGUIENTE VELA
+    # ==================================================
+
+    st.divider()
+    st.subheader("⏱️ PRÓXIMA VELA EUR/USD")
+
+    ahora_utc = pd.Timestamp.now(tz="UTC")
+    siguiente_vela = (
+        ahora_utc.floor("min") + pd.Timedelta(minutes=1)
+    )
+
+    segundos_restantes = max(
+        0,
+        math.ceil(
+            (siguiente_vela - ahora_utc).total_seconds()
+        )
+    )
+
+    minutos_restantes = segundos_restantes // 60
+    segundos = segundos_restantes % 60
+
+    st.metric(
+        "Tiempo para la siguiente vela",
+        f"{minutos_restantes:02d}:{segundos:02d}"
+    )
+
+    st.caption(
+        "El contador sigue el reloj UTC. Al llegar a cero comienza "
+        "un nuevo minuto, pero los datos de Twelve Data pueden "
+        "llegar con retraso. Confirma que la vela nueva esté "
+        "disponible antes de considerar cualquier operación."
+    )
+
+    st.info(
+        "El contador no es una orden de entrada. NITRO JUAN "
+        "actualiza los datos del proveedor mediante una consulta "
+        "con caché y no garantiza una señal nueva en cada vela."
+    )
+
+    # ==================================================
+    # CENTRO DE ALERTAS
     # ==================================================
 
     st.divider()
