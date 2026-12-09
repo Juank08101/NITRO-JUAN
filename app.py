@@ -74,9 +74,7 @@ def cargar_datos(archivo_csv):
 
     df = df.dropna(subset=columnas)
     df = df.sort_values("timestamp")
-    df = df.drop_duplicates(
-        subset=["timestamp"]
-    )
+    df = df.drop_duplicates(subset=["timestamp"])
 
     df["fecha"] = pd.to_datetime(
         df["timestamp"],
@@ -88,7 +86,7 @@ def cargar_datos(archivo_csv):
 
 
 # ==========================================
-# CALCULAR INDICADORES
+# CALCULAR INDICADORES Y SEÑALES
 # ==========================================
 
 def calcular_indicadores(df):
@@ -173,15 +171,8 @@ def calcular_indicadores(df):
 
     df["senal"] = "ESPERAR"
 
-    df.loc[
-        condiciones_call,
-        "senal"
-    ] = "CALL"
-
-    df.loc[
-        condiciones_put,
-        "senal"
-    ] = "PUT"
+    df.loc[condiciones_call, "senal"] = "CALL"
+    df.loc[condiciones_put, "senal"] = "PUT"
 
     return df
 
@@ -225,9 +216,7 @@ else:
 
     ultimo = datos.iloc[-1]
 
-    st.caption(
-        f"Última vela: {ultimo['fecha']}"
-    )
+    st.caption(f"Última vela: {ultimo['fecha']}")
 
     c1, c2, c3 = st.columns(3)
 
@@ -251,9 +240,7 @@ else:
     # GRÁFICO
     st.subheader("Historial del precio")
 
-    grafico = datos.tail(500).set_index(
-        "fecha"
-    )
+    grafico = datos.tail(500).set_index("fecha")
 
     st.line_chart(grafico["close"])
 
@@ -261,9 +248,7 @@ else:
     # RESULTADOS HISTÓRICOS
     # ======================================
 
-    datos["siguiente_cierre"] = (
-        datos["close"].shift(-1)
-    )
+    datos["siguiente_cierre"] = datos["close"].shift(-1)
 
     datos["resultado"] = "SIN EVALUAR"
 
@@ -271,26 +256,22 @@ else:
     put = datos["senal"] == "PUT"
 
     datos.loc[
-        call &
-        (datos["siguiente_cierre"] > datos["close"]),
+        call & (datos["siguiente_cierre"] > datos["close"]),
         "resultado"
     ] = "ACIERTO"
 
     datos.loc[
-        call &
-        (datos["siguiente_cierre"] < datos["close"]),
+        call & (datos["siguiente_cierre"] < datos["close"]),
         "resultado"
     ] = "FALLO"
 
     datos.loc[
-        put &
-        (datos["siguiente_cierre"] < datos["close"]),
+        put & (datos["siguiente_cierre"] < datos["close"]),
         "resultado"
     ] = "ACIERTO"
 
     datos.loc[
-        put &
-        (datos["siguiente_cierre"] > datos["close"]),
+        put & (datos["siguiente_cierre"] > datos["close"]),
         "resultado"
     ] = "FALLO"
 
@@ -313,10 +294,6 @@ else:
         evaluadas["resultado"] == "FALLO"
     ).sum()
 
-    empates = (
-        evaluadas["resultado"] == "EMPATE"
-    ).sum()
-
     total = aciertos + fallos
 
     precision = (
@@ -329,25 +306,10 @@ else:
 
     m1, m2, m3, m4 = st.columns(4)
 
-    m1.metric(
-        "Señales evaluadas",
-        int(len(evaluadas))
-    )
-
-    m2.metric(
-        "Aciertos",
-        int(aciertos)
-    )
-
-    m3.metric(
-        "Fallos",
-        int(fallos)
-    )
-
-    m4.metric(
-        "Precisión histórica",
-        f"{precision:.2f}%"
-    )
+    m1.metric("Señales evaluadas", int(len(evaluadas)))
+    m2.metric("Aciertos", int(aciertos))
+    m3.metric("Fallos", int(fallos))
+    m4.metric("Precisión histórica", f"{precision:.2f}%")
 
     st.caption(
         "El cálculo no incluye pagos de IQ Option, "
@@ -377,15 +339,15 @@ else:
     )
 
     # ======================================
-    # SIMULADOR
+    # SIMULADOR DE VELAS
     # ======================================
 
     st.divider()
     st.header("⏱️ SIMULADOR DE VELAS")
 
     st.write(
-        "Avanza una vela de un minuto para "
-        "simular las señales históricas."
+        "Avanza las velas o busca automáticamente "
+        "la próxima señal histórica."
     )
 
     if "indice_simulacion" not in st.session_state:
@@ -439,7 +401,6 @@ else:
         st.session_state.historial_simulado.append({
 
             "Fecha": str(vela_actual["fecha"]),
-
             "Señal": senal,
 
             "Precio entrada": round(
@@ -456,11 +417,13 @@ else:
 
         })
 
-        st.session_state.indices_registrados.append(
-            indice
-        )
+        st.session_state.indices_registrados.append(indice)
 
-    col_a, col_b, col_c = st.columns(3)
+    # ======================================
+    # BOTONES DEL SIMULADOR
+    # ======================================
+
+    col_a, col_b, col_c, col_d = st.columns(4)
 
     with col_a:
 
@@ -474,16 +437,13 @@ else:
 
     with col_b:
 
-        if st.button("▶️ Analizar siguiente vela"):
+        if st.button("▶️ Siguiente vela"):
 
-            indice_actual = (
-                st.session_state.indice_simulacion
-            )
+            indice_actual = st.session_state.indice_simulacion
 
             registrar_operacion(indice_actual)
 
             if indice_actual < max_indice:
-
                 st.session_state.indice_simulacion += 1
 
             st.rerun()
@@ -492,9 +452,7 @@ else:
 
         if st.button("⏭️ Avanzar 5 velas"):
 
-            inicio = (
-                st.session_state.indice_simulacion
-            )
+            inicio = st.session_state.indice_simulacion
 
             fin = min(
                 inicio + 5,
@@ -508,7 +466,43 @@ else:
 
             st.rerun()
 
-    # VELA ACTUAL
+    with col_d:
+
+        if st.button("🔎 Buscar próxima señal"):
+
+            inicio = st.session_state.indice_simulacion
+
+            limite = min(
+                inicio + 5000,
+                max_indice + 1
+            )
+
+            encontrada = False
+
+            for i in range(inicio, limite):
+
+                if datos.iloc[i]["senal"] in ["CALL", "PUT"]:
+
+                    st.session_state.indice_simulacion = i
+
+                    registrar_operacion(i)
+
+                    encontrada = True
+
+                    break
+
+            if encontrada:
+                st.rerun()
+            else:
+                st.warning(
+                    "No se encontró una señal en las próximas "
+                    "5.000 velas. Puedes volver a buscar."
+                )
+
+    # ======================================
+    # MOSTRAR VELA ACTUAL
+    # ======================================
+
     indice = st.session_state.indice_simulacion
 
     vela = datos.iloc[indice]
@@ -522,9 +516,7 @@ else:
 
     if senal == "CALL":
 
-        st.success(
-            "🟢 SEÑAL SIMULADA: CALL"
-        )
+        st.success("🟢 SEÑAL SIMULADA: CALL")
 
         explicacion = (
             "Precio sobre EMA50, MACD por encima "
@@ -533,9 +525,7 @@ else:
 
     elif senal == "PUT":
 
-        st.error(
-            "🔴 SEÑAL SIMULADA: PUT"
-        )
+        st.error("🔴 SEÑAL SIMULADA: PUT")
 
         explicacion = (
             "Precio bajo EMA50, MACD por debajo "
@@ -544,25 +534,17 @@ else:
 
     else:
 
-        st.warning(
-            "🟡 SEÑAL SIMULADA: ESPERAR"
-        )
+        st.warning("🟡 SEÑAL SIMULADA: ESPERAR")
 
         explicacion = (
             "No se cumplen todas las condiciones."
         )
 
-    st.write(
-        "**Motivo:**",
-        explicacion
-    )
+    st.write("**Motivo:**", explicacion)
 
     a, b, c = st.columns(3)
 
-    a.metric(
-        "Cierre",
-        f"{vela['close']:.5f}"
-    )
+    a.metric("Cierre", f"{vela['close']:.5f}")
 
     b.metric(
         "RSI",
@@ -571,14 +553,9 @@ else:
         else "N/D"
     )
 
-    c.metric(
-        "MACD",
-        f"{vela['MACD']:.6f}"
-    )
+    c.metric("MACD", f"{vela['MACD']:.6f}")
 
-    st.write(
-        f"**EMA50:** {vela['EMA50']:.5f}"
-    )
+    st.write(f"**EMA50:** {vela['EMA50']:.5f}")
 
     st.write(
         f"**MACD señal:** {vela['MACD_SIGNAL']:.6f}"
@@ -595,9 +572,7 @@ else:
 
     st.divider()
 
-    st.header(
-        "📚 HISTORIAL DE OPERACIONES SIMULADAS"
-    )
+    st.header("📚 HISTORIAL DE OPERACIONES SIMULADAS")
 
     historial = pd.DataFrame(
         st.session_state.historial_simulado
@@ -607,7 +582,7 @@ else:
 
         st.info(
             "Todavía no hay operaciones registradas. "
-            "Avanza las velas para guardar señales CALL y PUT."
+            "Pulsa Buscar próxima señal para localizar una."
         )
 
     else:
@@ -636,29 +611,12 @@ else:
 
         h1, h2, h3, h4 = st.columns(4)
 
-        h1.metric(
-            "Operaciones",
-            int(total_ops)
-        )
+        h1.metric("Operaciones", int(total_ops))
+        h2.metric("Aciertos", int(ganadas))
+        h3.metric("Fallos", int(perdidas))
+        h4.metric("Precisión", f"{porcentaje:.2f}%")
 
-        h2.metric(
-            "Aciertos",
-            int(ganadas)
-        )
-
-        h3.metric(
-            "Fallos",
-            int(perdidas)
-        )
-
-        h4.metric(
-            "Precisión",
-            f"{porcentaje:.2f}%"
-        )
-
-        st.caption(
-            f"Empates: {int(empates_ops)}"
-        )
+        st.caption(f"Empates: {int(empates_ops)}")
 
         st.dataframe(
             historial.iloc[::-1],
@@ -715,9 +673,7 @@ if pregunta:
 
         with st.chat_message("assistant"):
 
-            with st.spinner(
-                "NITRO JUAN está pensando..."
-            ):
+            with st.spinner("NITRO JUAN está pensando..."):
 
                 respuesta = cliente.responses.create(
 
@@ -753,8 +709,6 @@ if pregunta:
 
     except Exception as error:
 
-        st.error(
-            f"Error de conexión: {error}"
-        )
+        st.error(f"Error de conexión: {error}")
 
 st.caption("NITRO JUAN FOREX © 2026")
