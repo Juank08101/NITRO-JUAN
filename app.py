@@ -55,9 +55,7 @@ vencimiento = st.sidebar.selectbox(
     format_func=lambda x: f"{x} minuto(s)"
 )
 
-st.sidebar.caption(
-    "Las operaciones son simuladas."
-)
+st.sidebar.caption("Las operaciones son simuladas.")
 
 # Actualización cada 2 minutos
 st_autorefresh(
@@ -83,6 +81,10 @@ if "ultima_senal_registrada" not in st.session_state:
 
 if "mensajes" not in st.session_state:
     st.session_state.mensajes = []
+
+# NUEVO: historial de alertas
+if "alertas_nitro" not in st.session_state:
+    st.session_state.alertas_nitro = []
 
 # ==================================================
 # DESCARGAR VELAS
@@ -271,12 +273,14 @@ def recuperar_ultima_senal():
     return st.session_state.ultima_senal_registrada
 
 # ==================================================
-# REGISTRAR SEÑALES SIN REPETIR
+# REGISTRAR SEÑALES Y PREPARAR ALERTAS
 # ==================================================
 
 def registrar_senales(df, vencimiento):
+    alertas_nuevas = []
+
     if df.empty:
-        return
+        return alertas_nuevas
 
     ultima = st.session_state.ultima_vela_revisada
 
@@ -304,8 +308,7 @@ def registrar_senales(df, vencimiento):
         if senal not in ["CALL", "PUT"]:
             continue
 
-        # Evitar registrar dos señales iguales seguidas.
-        # ESPERAR no cambia la última señal aceptada.
+        # Evitar señales iguales consecutivas
         if senal == ultima_senal:
             continue
 
@@ -327,12 +330,24 @@ def registrar_senales(df, vencimiento):
 
         ids_existentes.add(identificador)
 
+        # NUEVO: guardar alerta de la señal recién registrada
+        alerta = {
+            "id": identificador,
+            "fecha": fecha.strftime("%Y-%m-%d %H:%M UTC"),
+            "senal": senal,
+            "precio": round(float(vela["close"]), 5)
+        }
+
+        alertas_nuevas.append(alerta)
+
         ultima_senal = senal
         st.session_state.ultima_senal_registrada = senal
 
     st.session_state.ultima_vela_revisada = (
         df.iloc[-1]["fecha"].isoformat()
     )
+
+    return alertas_nuevas
 
 # ==================================================
 # RESOLVER OPERACIONES
@@ -362,12 +377,10 @@ def resolver_operaciones(df):
 
             minutos = int(operacion["vencimiento"])
 
-            # Entrada: apertura de la siguiente vela
             fecha_entrada = (
                 fecha_senal + pd.Timedelta(minutes=1)
             )
 
-            # Salida: cierre de la vela de vencimiento
             fecha_salida = (
                 fecha_senal + pd.Timedelta(minutes=minutos)
             )
@@ -462,11 +475,31 @@ try:
 
     datos = calcular_indicadores(datos)
 
-    # Primero resolver las operaciones pendientes
+    # Primero resolver operaciones pendientes
     resolver_operaciones(datos)
 
-    # Después registrar las nuevas señales
-    registrar_senales(datos, vencimiento)
+    # Después registrar señales nuevas
+    alertas_nuevas = registrar_senales(datos, vencimiento)
+
+    # NUEVO: mostrar notificaciones solo para señales nuevas
+    for alerta in alertas_nuevas:
+        if alerta["senal"] == "CALL":
+            st.toast(
+                f"NUEVA SEÑAL CALL | EUR/USD: {alerta['precio']}",
+                icon="🟢"
+            )
+        elif alerta["senal"] == "PUT":
+            st.toast(
+                f"NUEVA SEÑAL PUT | EUR/USD: {alerta['precio']}",
+                icon="🔴"
+            )
+
+        st.session_state.alertas_nitro.insert(0, alerta)
+
+    # Guardar solamente las últimas 20 alertas
+    st.session_state.alertas_nitro = (
+        st.session_state.alertas_nitro[:20]
+    )
 
     vela = datos.iloc[-1]
 
@@ -507,6 +540,31 @@ try:
         "El filtro evita registrar señales CALL o PUT "
         "iguales consecutivamente. ESPERAR no reinicia el filtro."
     )
+
+    # ==================================================
+    # NUEVO: CENTRO DE ALERTAS
+    # ==================================================
+
+    st.divider()
+    st.header("🔔 CENTRO DE ALERTAS")
+
+    if st.session_state.alertas_nitro:
+        for alerta in st.session_state.alertas_nitro[:10]:
+            if alerta["senal"] == "CALL":
+                st.success(
+                    f"🟢 CALL | {alerta['fecha']} | "
+                    f"Precio: {alerta['precio']}"
+                )
+            else:
+                st.error(
+                    f"🔴 PUT | {alerta['fecha']} | "
+                    f"Precio: {alerta['precio']}"
+                )
+    else:
+        st.info(
+            "Todavía no hay alertas nuevas. "
+            "NITRO JUAN avisará cuando registre una señal."
+        )
 
     # ==================================================
     # OPERACIONES PENDIENTES
@@ -637,6 +695,7 @@ try:
     if st.button("🗑️ Borrar historial y pendientes"):
         st.session_state.operaciones_nitro = []
         st.session_state.pendientes_nitro = []
+        st.session_state.alertas_nitro = []
         st.session_state.ultima_senal_registrada = None
         st.session_state.ultima_vela_revisada = (
             datos.iloc[-1]["fecha"].isoformat()
@@ -644,7 +703,7 @@ try:
         st.rerun()
 
     st.caption(
-        "El historial vive en la sesión de Streamlit. "
+        "El historial y las alertas viven en la sesión de Streamlit. "
         "Si la sesión se reinicia, los registros pueden perderse."
     )
 
