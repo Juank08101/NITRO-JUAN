@@ -42,6 +42,19 @@ try:
 except Exception:
     API_KEY = ""
 
+# ==================================================
+# CONFIGURAR VENCIMIENTO
+# ==================================================
+
+st.sidebar.header("⚙️ Configuración del simulador")
+
+vencimiento = st.sidebar.selectbox(
+    "Tiempo de vencimiento",
+    options=[1, 2, 3, 5],
+    index=0,
+    format_func=lambda x: f"{x} minuto(s)"
+)
+
 # Actualización cada 2 minutos
 st_autorefresh(
     interval=120000,
@@ -239,7 +252,7 @@ def registrar_senales(df, vencimiento):
     }
 
     ids_existentes.update({
-        op.get("id")
+        op.get("ID")
         for op in st.session_state.operaciones_nitro
     })
 
@@ -279,8 +292,6 @@ def resolver_operaciones(df):
     if df.empty:
         return
 
-    # Crear un índice por minuto para evitar errores
-    # al comparar fechas de las velas.
     velas = {
         fila["fecha"]: fila
         for _, fila in df.iterrows()
@@ -296,12 +307,10 @@ def resolver_operaciones(df):
 
             minutos = int(operacion["vencimiento"])
 
-            # Entrada: apertura de la siguiente vela
             fecha_entrada = (
                 fecha_senal + pd.Timedelta(minutes=1)
             )
 
-            # Salida: cierre de la vela correspondiente
             fecha_salida = (
                 fecha_senal + pd.Timedelta(minutes=minutos)
             )
@@ -309,7 +318,6 @@ def resolver_operaciones(df):
             vela_entrada = velas.get(fecha_entrada)
             vela_salida = velas.get(fecha_salida)
 
-            # Si falta una vela, conservar la operación
             if vela_entrada is None or vela_salida is None:
                 operacion["estado"] = "PENDIENTE"
                 operacion["error"] = (
@@ -342,7 +350,6 @@ def resolver_operaciones(df):
                 pendientes_restantes.append(operacion)
                 continue
 
-            # Guardar el resultado antes de retirar la pendiente
             registro = {
                 "ID": operacion["id"],
                 "Fecha señal": fecha_senal.strftime(
@@ -370,7 +377,6 @@ def resolver_operaciones(df):
                 st.session_state.operaciones_nitro.append(registro)
 
         except Exception as error:
-            # Nunca retirar una operación si hubo un error
             operacion["estado"] = "PENDIENTE"
             operacion["error"] = str(error)
             pendientes_restantes.append(operacion)
@@ -403,7 +409,6 @@ try:
 
     datos = calcular_indicadores(datos)
 
-    # Registrar señales y resolver operaciones
     registrar_senales(datos, vencimiento)
     resolver_operaciones(datos)
 
