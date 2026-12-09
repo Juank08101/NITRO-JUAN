@@ -46,17 +46,18 @@ except Exception:
     API_KEY = ""
 
 # ==================================================
-# FECHAS EN HORARIO COLOMBIANO
+# HORA COLOMBIANA
 # ==================================================
 
 def hora_colombia(fecha, formato="%Y-%m-%d %H:%M"):
     fecha_utc = pd.to_datetime(fecha, utc=True)
-    fecha_local = fecha_utc.tz_convert(ZONA_HORARIA)
-    return fecha_local.strftime(formato)
+    return fecha_utc.tz_convert(
+        ZONA_HORARIA
+    ).strftime(formato)
 
 
 # ==================================================
-# ACTUALIZACION DE PANTALLA
+# ACTUALIZACION AUTOMATICA
 # ==================================================
 
 st_autorefresh(
@@ -65,7 +66,7 @@ st_autorefresh(
 )
 
 # ==================================================
-# CONFIGURAR VENCIMIENTO
+# CONFIGURACION DEL SIMULADOR
 # ==================================================
 
 st.sidebar.header("⚙️ Configuración del simulador")
@@ -77,36 +78,34 @@ vencimiento = st.sidebar.selectbox(
     format_func=lambda x: f"{x} minuto(s)"
 )
 
-st.sidebar.caption("Las operaciones son simuladas.")
+st.sidebar.caption(
+    "Operaciones exclusivamente simuladas."
+)
 
 # ==================================================
 # ESTADO DE LA SESION
 # ==================================================
 
-if "operaciones_nitro" not in st.session_state:
-    st.session_state.operaciones_nitro = []
+valores_iniciales = {
+    "operaciones_nitro": [],
+    "pendientes_nitro": [],
+    "ultima_vela_revisada": None,
+    "ultima_senal_registrada": None,
+    "mensajes": [],
+    "alertas_nitro": []
+}
 
-if "pendientes_nitro" not in st.session_state:
-    st.session_state.pendientes_nitro = []
-
-if "ultima_vela_revisada" not in st.session_state:
-    st.session_state.ultima_vela_revisada = None
-
-if "ultima_senal_registrada" not in st.session_state:
-    st.session_state.ultima_senal_registrada = None
-
-if "mensajes" not in st.session_state:
-    st.session_state.mensajes = []
-
-if "alertas_nitro" not in st.session_state:
-    st.session_state.alertas_nitro = []
+for clave, valor in valores_iniciales.items():
+    if clave not in st.session_state:
+        st.session_state[clave] = valor
 
 # ==================================================
-# DESCARGAR VELAS
+# DESCARGAR VELAS EUR/USD
 # ==================================================
 
-@st.cache_data(ttl=110, show_spinner=False)
+@st.cache_data(ttl=15, show_spinner=False)
 def obtener_velas(api_key):
+
     url = "https://api.twelvedata.com/time_series"
 
     parametros = {
@@ -134,7 +133,7 @@ def obtener_velas(api_key):
     if "values" not in contenido:
         raise ValueError(
             "Twelve Data no devolvió velas. "
-            "Revisa la API Key y los límites de tu cuenta."
+            "Revisa tu API Key y los límites de tu cuenta."
         )
 
     df = pd.DataFrame(contenido["values"])
@@ -157,11 +156,14 @@ def obtener_velas(api_key):
 
     df = (
         df.sort_values("fecha")
-        .drop_duplicates(subset=["fecha"], keep="last")
+        .drop_duplicates(
+            subset=["fecha"],
+            keep="last"
+        )
         .reset_index(drop=True)
     )
 
-    # No utilizar la vela que todavía se está formando.
+    # Solo velas completamente cerradas.
     ahora = pd.Timestamp.now(tz="UTC")
 
     df = df[
@@ -172,10 +174,11 @@ def obtener_velas(api_key):
 
 
 # ==================================================
-# INDICADORES
+# INDICADORES Y SEÑALES
 # ==================================================
 
 def calcular_indicadores(df):
+
     df = df.copy()
 
     df["EMA50"] = df["close"].ewm(
@@ -250,6 +253,7 @@ def calcular_indicadores(df):
     )
 
     df["senal"] = "ESPERAR"
+
     df.loc[call, "senal"] = "CALL"
     df.loc[put, "senal"] = "PUT"
 
@@ -261,6 +265,7 @@ def calcular_indicadores(df):
 # ==================================================
 
 def recuperar_ultima_senal():
+
     registros = []
 
     for op in st.session_state.pendientes_nitro:
@@ -291,10 +296,11 @@ def recuperar_ultima_senal():
 
 
 # ==================================================
-# REGISTRAR SEÑALES
+# REGISTRAR SEÑALES CONFIRMADAS
 # ==================================================
 
 def registrar_senales(df, vencimiento):
+
     alertas_nuevas = []
 
     if df.empty:
@@ -321,6 +327,7 @@ def registrar_senales(df, vencimiento):
     })
 
     for _, vela in nuevas.iterrows():
+
         senal = vela["senal"]
 
         if senal not in ["CALL", "PUT"]:
@@ -335,13 +342,19 @@ def registrar_senales(df, vencimiento):
         if identificador in ids_existentes:
             continue
 
+        # La entrada se programa dos minutos después
+        # del inicio de la vela de señal.
+        # Esto deja tiempo para confirmar la señal
+        # y avisar 30 segundos antes de la entrada.
+
         fecha_entrada = (
-            fecha + pd.Timedelta(minutes=1)
+            fecha + pd.Timedelta(minutes=2)
         )
 
         st.session_state.pendientes_nitro.append({
             "id": identificador,
             "fecha_senal": fecha.isoformat(),
+            "fecha_entrada": fecha_entrada.isoformat(),
             "senal": senal,
             "vencimiento": int(vencimiento),
             "precio_senal": float(vela["close"]),
@@ -357,9 +370,14 @@ def registrar_senales(df, vencimiento):
             "fecha_entrada": fecha_entrada.isoformat(),
             "senal": senal,
             "par": "EUR/USD",
-            "precio_senal": round(float(vela["close"]), 5),
+            "precio_senal": round(
+                float(vela["close"]),
+                5
+            ),
             "precio_entrada": None,
-            "vencimiento": int(vencimiento)
+            "vencimiento": int(vencimiento),
+            "aviso_30_segundos": False,
+            "entrada_vencida": False
         }
 
         alertas_nuevas.append(alerta)
@@ -375,14 +393,10 @@ def registrar_senales(df, vencimiento):
 
 
 # ==================================================
-# ACTUALIZAR PRECIO REAL DE ENTRADA DE LA VELA
+# ACTUALIZAR PRECIO DE ENTRADA
 # ==================================================
 
 def actualizar_precios_alertas(df):
-    """
-    Busca la vela exacta de entrada y guarda su precio OPEN.
-    No utiliza el precio de una vela posterior.
-    """
 
     if df.empty:
         return
@@ -393,16 +407,6 @@ def actualizar_precios_alertas(df):
     }
 
     for alerta in st.session_state.alertas_nitro:
-
-        # Compatibilidad con alertas anteriores.
-        if "fecha_entrada" not in alerta:
-            alerta["fecha_entrada"] = (
-                pd.Timestamp(alerta["fecha"]) +
-                pd.Timedelta(minutes=1)
-            ).isoformat()
-
-        if "precio_entrada" not in alerta:
-            alerta["precio_entrada"] = None
 
         fecha_entrada = pd.Timestamp(
             alerta["fecha_entrada"]
@@ -418,10 +422,50 @@ def actualizar_precios_alertas(df):
 
 
 # ==================================================
-# RESOLVER OPERACIONES
+# AVISO 30 SEGUNDOS ANTES
+# ==================================================
+
+def actualizar_avisos_preparacion():
+
+    ahora = pd.Timestamp.now(tz="UTC")
+
+    for alerta in st.session_state.alertas_nitro:
+
+        fecha_entrada = pd.Timestamp(
+            alerta["fecha_entrada"]
+        )
+
+        if fecha_entrada.tzinfo is None:
+            fecha_entrada = fecha_entrada.tz_localize("UTC")
+
+        segundos = (
+            fecha_entrada - ahora
+        ).total_seconds()
+
+        # Aviso una sola vez.
+        if 0 < segundos <= 30:
+
+            if not alerta.get("aviso_30_segundos", False):
+
+                st.toast(
+                    f"PREPÁRATE: {alerta['senal']} EUR/USD. "
+                    "Entrada en menos de 30 segundos.",
+                    icon="⚡"
+                )
+
+                alerta["aviso_30_segundos"] = True
+
+        # La hora de entrada ya pasó.
+        if segundos <= 0:
+            alerta["entrada_vencida"] = True
+
+
+# ==================================================
+# RESOLVER OPERACIONES SIMULADAS
 # ==================================================
 
 def resolver_operaciones(df):
+
     if df.empty:
         return
 
@@ -438,36 +482,49 @@ def resolver_operaciones(df):
     }
 
     for operacion in st.session_state.pendientes_nitro:
+
         try:
+
             fecha_senal = pd.Timestamp(
                 operacion["fecha_senal"]
             ).floor("min")
 
+            fecha_entrada = pd.Timestamp(
+                operacion["fecha_entrada"]
+            ).floor("min")
+
             minutos = int(operacion["vencimiento"])
 
-            fecha_entrada = (
-                fecha_senal + pd.Timedelta(minutes=1)
-            )
-
             fecha_salida = (
-                fecha_senal + pd.Timedelta(minutes=minutos)
+                fecha_entrada +
+                pd.Timedelta(minutes=minutos - 1)
             )
 
             vela_entrada = velas.get(fecha_entrada)
             vela_salida = velas.get(fecha_salida)
 
-            if vela_entrada is None or vela_salida is None:
+            if (
+                vela_entrada is None or
+                vela_salida is None
+            ):
                 operacion["estado"] = "PENDIENTE"
                 operacion["error"] = (
                     "Esperando las velas de entrada o salida."
                 )
+
                 pendientes_restantes.append(operacion)
                 continue
 
-            precio_entrada = float(vela_entrada["open"])
-            precio_salida = float(vela_salida["close"])
+            precio_entrada = float(
+                vela_entrada["open"]
+            )
+
+            precio_salida = float(
+                vela_salida["close"]
+            )
 
             if operacion["senal"] == "CALL":
+
                 if precio_salida > precio_entrada:
                     resultado = "GANADA"
                 elif precio_salida < precio_entrada:
@@ -476,6 +533,7 @@ def resolver_operaciones(df):
                     resultado = "EMPATE"
 
             elif operacion["senal"] == "PUT":
+
                 if precio_salida < precio_entrada:
                     resultado = "GANADA"
                 elif precio_salida > precio_entrada:
@@ -501,19 +559,24 @@ def resolver_operaciones(df):
             }
 
             if registro["ID"] not in ids_finalizados:
-                st.session_state.operaciones_nitro.append(registro)
+                st.session_state.operaciones_nitro.append(
+                    registro
+                )
+
                 ids_finalizados.add(registro["ID"])
 
         except Exception as error:
+
             operacion["estado"] = "PENDIENTE"
             operacion["error"] = str(error)
+
             pendientes_restantes.append(operacion)
 
     st.session_state.pendientes_nitro = pendientes_restantes
 
 
 # ==================================================
-# MERCADO EN VIVO
+# MERCADO EUR/USD
 # ==================================================
 
 st.divider()
@@ -526,6 +589,7 @@ if not API_KEY:
     st.stop()
 
 try:
+
     with st.spinner("Consultando datos EUR/USD..."):
         datos = obtener_velas(API_KEY)
 
@@ -546,14 +610,15 @@ try:
     )
 
     for alerta in alertas_nuevas:
+
         if alerta["senal"] == "CALL":
             st.toast(
-                "NUEVA SEÑAL CALL | EUR/USD",
+                "SEÑAL CALL CONFIRMADA | EUR/USD",
                 icon="🟢"
             )
         else:
             st.toast(
-                "NUEVA SEÑAL PUT | EUR/USD",
+                "SEÑAL PUT CONFIRMADA | EUR/USD",
                 icon="🔴"
             )
 
@@ -566,8 +631,9 @@ try:
         st.session_state.alertas_nitro[:20]
     )
 
-    # Buscar el precio OPEN de la vela exacta de entrada.
     actualizar_precios_alertas(datos)
+
+    actualizar_avisos_preparacion()
 
     vela = datos.iloc[-1]
 
@@ -604,8 +670,8 @@ try:
 
     st.write(
         "La señal se calcula con una vela cerrada. "
-        "La entrada simulada utiliza la apertura de la "
-        "siguiente vela disponible."
+        "La entrada se programa para una vela posterior, "
+        "para dar tiempo al aviso anticipado."
     )
 
     st.caption(
@@ -649,18 +715,13 @@ try:
         f"{ahora_colombia.strftime('%Y-%m-%d %H:%M:%S')}"
     )
 
-    st.caption(
-        "El contador sigue la hora de Colombia (UTC-5). "
-        "Twelve Data puede publicar los datos con retraso."
-    )
-
     st.info(
-        "El contador no es una orden de entrada. "
-        "Los datos tienen caché y no garantizan una señal nueva en cada vela."
+        "El contador sigue la hora colombiana. "
+        "Los datos de Twelve Data pueden llegar con retraso."
     )
 
     # ==================================================
-    # CENTRO DE ALERTAS MEJORADO
+    # CENTRO DE ALERTAS
     # ==================================================
 
     st.divider()
@@ -689,9 +750,37 @@ try:
             else:
                 st.error("🔴 NUEVA SEÑAL PUT")
 
+            segundos_entrada = (
+                pd.Timestamp(alerta["fecha_entrada"]) -
+                pd.Timestamp.now(tz="UTC")
+            ).total_seconds()
+
+            if 0 < segundos_entrada <= 30:
+
+                st.warning(
+                    "⚡ PREPÁRATE PARA ENTRAR — "
+                    f"{alerta['senal']} | "
+                    f"Faltan {math.ceil(segundos_entrada)} segundos"
+                )
+
+            elif segundos_entrada > 30:
+
+                st.info(
+                    "⏳ Entrada programada. "
+                    "El aviso aparecerá 30 segundos antes."
+                )
+
+            else:
+
+                st.error(
+                    "⛔ ENTRADA VENCIDA — "
+                    "No utilizar esta señal tarde."
+                )
+
             a, b = st.columns(2)
 
             with a:
+
                 st.write("**Par**")
                 st.write("EUR/USD")
 
@@ -700,12 +789,13 @@ try:
                 if precio_entrada is not None:
                     st.write(f"`{precio_entrada:.5f}`")
                 else:
-                    st.warning("Esperando vela de entrada...")
+                    st.write("Esperando precio de la vela de entrada...")
 
                 st.write("**Hora de señal**")
                 st.write(fecha_local)
 
             with b:
+
                 st.write("**Hora de entrada**")
                 st.write(entrada_local)
 
@@ -724,15 +814,15 @@ try:
             st.divider()
 
     else:
+
         st.info(
             "Todavía no hay alertas nuevas. "
             "NITRO JUAN avisará cuando registre una señal."
         )
 
     st.caption(
-        "Horas de Colombia en formato de 24 horas. "
-        "El precio de entrada corresponde a la apertura "
-        "de la vela siguiente a la señal, según Twelve Data."
+        "Horas de Colombia. El precio de entrada corresponde "
+        "a la apertura de la vela programada según Twelve Data."
     )
 
     # ==================================================
@@ -745,19 +835,23 @@ try:
     pendientes = st.session_state.pendientes_nitro
 
     if pendientes:
+
         tabla_pendientes = []
 
         for op in pendientes:
-            fecha = hora_colombia(
-                op["fecha_senal"]
-            )
 
             tabla_pendientes.append({
-                "Fecha señal (Colombia)": fecha,
+                "Fecha señal (Colombia)": hora_colombia(
+                    op["fecha_senal"]
+                ),
+                "Entrada (Colombia)": hora_colombia(
+                    op["fecha_entrada"]
+                ),
                 "Señal": op["senal"],
                 "Vencimiento": op["vencimiento"],
                 "Precio de señal": round(
-                    op["precio_senal"], 5
+                    op["precio_senal"],
+                    5
                 ),
                 "Estado": op["estado"],
                 "Detalle": op.get("error", "")
@@ -769,11 +863,8 @@ try:
             hide_index=True
         )
 
-        st.caption(
-            "Una operación permanece pendiente mientras "
-            "no estén disponibles sus velas necesarias."
-        )
     else:
+
         st.info("No hay operaciones pendientes.")
 
     # ==================================================
@@ -788,10 +879,13 @@ try:
     )
 
     if historial.empty:
+
         st.info(
             "Todavía no hay operaciones simuladas finalizadas."
         )
+
     else:
+
         ganadas = (
             historial["Resultado"] == "GANADA"
         ).sum()
@@ -816,6 +910,7 @@ try:
         evaluadas = ganadas + perdidas
 
         if evaluadas > 0:
+
             acierto = ganadas / evaluadas * 100
 
             st.metric(
@@ -832,7 +927,9 @@ try:
             "Fecha entrada",
             "Fecha salida"
         ]:
+
             if columna in historial_mostrar.columns:
+
                 historial_mostrar[columna] = (
                     historial_mostrar[columna].apply(
                         hora_colombia
@@ -872,7 +969,9 @@ try:
     grafico = datos.tail(100).copy()
 
     grafico["fecha"] = (
-        grafico["fecha"].dt.tz_convert(ZONA_HORARIA)
+        grafico["fecha"].dt.tz_convert(
+            ZONA_HORARIA
+        )
     )
 
     grafico = grafico.set_index("fecha")
@@ -888,13 +987,16 @@ try:
     st.divider()
 
     if st.button("🗑️ Borrar historial y pendientes"):
+
         st.session_state.operaciones_nitro = []
         st.session_state.pendientes_nitro = []
         st.session_state.alertas_nitro = []
         st.session_state.ultima_senal_registrada = None
+
         st.session_state.ultima_vela_revisada = (
             datos.iloc[-1]["fecha"].isoformat()
         )
+
         st.rerun()
 
     st.caption(
@@ -903,23 +1005,26 @@ try:
     )
 
 except requests.exceptions.RequestException as error:
+
     st.error(
         f"No se pudo conectar con Twelve Data: {error}"
     )
 
 except Exception as error:
+
     st.error(
         f"Error al analizar el mercado: {error}"
     )
 
 # ==================================================
-# CHAT
+# CHAT NITRO JUAN
 # ==================================================
 
 st.divider()
 st.header("💬 HABLA CON NITRO JUAN")
 
 for mensaje in st.session_state.mensajes:
+
     with st.chat_message(mensaje["role"]):
         st.markdown(mensaje["content"])
 
@@ -928,6 +1033,7 @@ pregunta = st.chat_input(
 )
 
 if pregunta:
+
     st.session_state.mensajes.append({
         "role": "user",
         "content": pregunta
@@ -937,12 +1043,15 @@ if pregunta:
         st.markdown(pregunta)
 
     try:
+
         cliente = OpenAI(
             api_key=st.secrets["OPENAI_API_KEY"]
         )
 
         with st.chat_message("assistant"):
+
             with st.spinner("NITRO JUAN está pensando..."):
+
                 respuesta = cliente.responses.create(
                     model="gpt-4o-mini",
                     instructions=(
@@ -965,11 +1074,13 @@ if pregunta:
         })
 
     except KeyError:
+
         st.error(
             "Falta OPENAI_API_KEY en Streamlit Secrets."
         )
 
     except Exception as error:
+
         st.error(
             f"Error en el chat: {error}"
         )
