@@ -10,6 +10,8 @@ from openai import OpenAI
 # CONFIGURACION
 # ==================================================
 
+ZONA_HORARIA = "America/Bogota"
+
 st.set_page_config(
     page_title="NITRO JUAN FOREX",
     page_icon="⚡",
@@ -44,11 +46,24 @@ except Exception:
     API_KEY = ""
 
 # ==================================================
+# FUNCION PARA MOSTRAR FECHAS EN COLOMBIA
+# ==================================================
+
+def hora_colombia(fecha, formato="%Y-%m-%d %H:%M"):
+    """
+    Las fechas se guardan internamente en UTC.
+    Esta función solamente las convierte para mostrarlas
+    en horario colombiano de 24 horas.
+    """
+    fecha_utc = pd.to_datetime(fecha, utc=True)
+    fecha_local = fecha_utc.tz_convert(ZONA_HORARIA)
+    return fecha_local.strftime(formato)
+
+
+# ==================================================
 # ACTUALIZACION DE PANTALLA
 # ==================================================
 
-# Actualiza la pantalla cada segundo para el contador.
-# Los datos del mercado tienen su propia cache de 110 segundos.
 st_autorefresh(
     interval=1000,
     key="nitro_actualizacion"
@@ -323,6 +338,10 @@ def registrar_senales(df, vencimiento):
         if identificador in ids_existentes:
             continue
 
+        fecha_entrada = (
+            fecha + pd.Timedelta(minutes=1)
+        )
+
         st.session_state.pendientes_nitro.append({
             "id": identificador,
             "fecha_senal": fecha.isoformat(),
@@ -335,9 +354,12 @@ def registrar_senales(df, vencimiento):
 
         ids_existentes.add(identificador)
 
+        # Guardar las fechas originales en UTC.
+        # La conversión a Colombia se hace al mostrarlas.
         alerta = {
             "id": identificador,
-            "fecha": fecha.strftime("%Y-%m-%d %H:%M UTC"),
+            "fecha": fecha.isoformat(),
+            "fecha_entrada": fecha_entrada.isoformat(),
             "senal": senal,
             "precio": round(float(vela["close"]), 5)
         }
@@ -424,17 +446,12 @@ def resolver_operaciones(df):
                 pendientes_restantes.append(operacion)
                 continue
 
+            # Guardar las fechas en UTC.
             registro = {
                 "ID": operacion["id"],
-                "Fecha señal": fecha_senal.strftime(
-                    "%Y-%m-%d %H:%M UTC"
-                ),
-                "Fecha entrada": fecha_entrada.strftime(
-                    "%Y-%m-%d %H:%M UTC"
-                ),
-                "Fecha salida": fecha_salida.strftime(
-                    "%Y-%m-%d %H:%M UTC"
-                ),
+                "Fecha señal": fecha_senal.isoformat(),
+                "Fecha entrada": fecha_entrada.isoformat(),
+                "Fecha salida": fecha_salida.isoformat(),
                 "Señal": operacion["senal"],
                 "Vencimiento": f"{minutos} minuto(s)",
                 "Precio entrada": round(precio_entrada, 5),
@@ -507,8 +524,10 @@ try:
 
     vela = datos.iloc[-1]
 
+    hora_ultima_vela = hora_colombia(vela["fecha"])
+
     st.caption(
-        f"Última vela cerrada: {vela['fecha']} UTC"
+        f"Última vela cerrada: {hora_ultima_vela} hora Colombia"
     )
 
     c1, c2, c3, c4 = st.columns(4)
@@ -546,21 +565,25 @@ try:
     )
 
     # ==================================================
-    # CONTADOR PARA LA SIGUIENTE VELA
+    # CONTADOR PARA LA SIGUIENTE VELA - COLOMBIA
     # ==================================================
 
     st.divider()
     st.subheader("⏱️ PRÓXIMA VELA EUR/USD")
 
-    ahora_utc = pd.Timestamp.now(tz="UTC")
+    ahora_colombia = pd.Timestamp.now(
+        tz=ZONA_HORARIA
+    )
+
     siguiente_vela = (
-        ahora_utc.floor("min") + pd.Timedelta(minutes=1)
+        ahora_colombia.floor("min") +
+        pd.Timedelta(minutes=1)
     )
 
     segundos_restantes = max(
         0,
         math.ceil(
-            (siguiente_vela - ahora_utc).total_seconds()
+            (siguiente_vela - ahora_colombia).total_seconds()
         )
     )
 
@@ -573,10 +596,15 @@ try:
     )
 
     st.caption(
-        "El contador sigue el reloj UTC. Al llegar a cero comienza "
-        "un nuevo minuto, pero los datos de Twelve Data pueden "
-        "llegar con retraso. Confirma que la vela nueva esté "
-        "disponible antes de considerar cualquier operación."
+        f"Hora actual de Colombia: "
+        f"{ahora_colombia.strftime('%Y-%m-%d %H:%M:%S')}"
+    )
+
+    st.caption(
+        "El contador sigue la hora de Colombia (UTC-5). "
+        "Al llegar a cero comienza un nuevo minuto, pero los "
+        "datos de Twelve Data pueden llegar con retraso. "
+        "Confirma que la vela nueva esté disponible."
     )
 
     st.info(
@@ -586,7 +614,7 @@ try:
     )
 
     # ==================================================
-    # CENTRO DE ALERTAS
+    # CENTRO DE ALERTAS - COLOMBIA
     # ==================================================
 
     st.divider()
@@ -594,21 +622,39 @@ try:
 
     if st.session_state.alertas_nitro:
         for alerta in st.session_state.alertas_nitro[:10]:
+
+            fecha_local = hora_colombia(
+                alerta["fecha"]
+            )
+
+            entrada_local = hora_colombia(
+                alerta["fecha_entrada"]
+            )
+
+            mensaje = (
+                f"Hora de señal: {fecha_local} | "
+                f"Entrada prevista: {entrada_local} | "
+                f"Precio: {alerta['precio']}"
+            )
+
             if alerta["senal"] == "CALL":
                 st.success(
-                    f"🟢 CALL | {alerta['fecha']} | "
-                    f"Precio: {alerta['precio']}"
+                    f"🟢 CALL | {mensaje}"
                 )
             else:
                 st.error(
-                    f"🔴 PUT | {alerta['fecha']} | "
-                    f"Precio: {alerta['precio']}"
+                    f"🔴 PUT | {mensaje}"
                 )
     else:
         st.info(
             "Todavía no hay alertas nuevas. "
             "NITRO JUAN avisará cuando registre una señal."
         )
+
+    st.caption(
+        "Todas las horas de las alertas están expresadas "
+        "en horario colombiano de 24 horas."
+    )
 
     # ==================================================
     # OPERACIONES PENDIENTES
@@ -623,14 +669,12 @@ try:
         tabla_pendientes = []
 
         for op in pendientes:
-            fecha = pd.Timestamp(
+            fecha = hora_colombia(
                 op["fecha_senal"]
-            ).floor("min")
+            )
 
             tabla_pendientes.append({
-                "Fecha señal": fecha.strftime(
-                    "%Y-%m-%d %H:%M UTC"
-                ),
+                "Fecha señal (Colombia)": fecha,
                 "Señal": op["senal"],
                 "Vencimiento": op["vencimiento"],
                 "Precio de señal": round(
@@ -702,18 +746,42 @@ try:
 
         st.subheader("📚 Historial de operaciones")
 
+        # Convertir una copia para mostrar Colombia.
+        # El historial original permanece en UTC.
+        historial_mostrar = historial.iloc[::-1].copy()
+
+        for columna in [
+            "Fecha señal",
+            "Fecha entrada",
+            "Fecha salida"
+        ]:
+            if columna in historial_mostrar.columns:
+                historial_mostrar[columna] = (
+                    historial_mostrar[columna].apply(
+                        hora_colombia
+                    )
+                )
+
+        historial_mostrar = historial_mostrar.rename(
+            columns={
+                "Fecha señal": "Fecha señal (Colombia)",
+                "Fecha entrada": "Fecha entrada (Colombia)",
+                "Fecha salida": "Fecha salida (Colombia)"
+            }
+        )
+
         st.dataframe(
-            historial.iloc[::-1],
+            historial_mostrar,
             use_container_width=True,
             hide_index=True
         )
 
         st.download_button(
             "📥 Descargar historial CSV",
-            data=historial.to_csv(
+            data=historial_mostrar.to_csv(
                 index=False
             ).encode("utf-8"),
-            file_name="nitro_juan_historial.csv",
+            file_name="nitro_juan_historial_colombia.csv",
             mime="text/csv"
         )
 
@@ -724,7 +792,13 @@ try:
     st.divider()
     st.header("📈 ÚLTIMAS 100 VELAS EUR/USD")
 
-    grafico = datos.tail(100).set_index("fecha")
+    grafico = datos.tail(100).copy()
+
+    grafico["fecha"] = (
+        grafico["fecha"].dt.tz_convert(ZONA_HORARIA)
+    )
+
+    grafico = grafico.set_index("fecha")
 
     st.line_chart(
         grafico[["close", "EMA50"]]
@@ -825,5 +899,5 @@ if pregunta:
 
 st.caption(
     "NITRO JUAN FOREX © 2026 | Twelve Data | "
-    "Simulador educativo"
+    "Simulador educativo | Horario Colombia"
 )
