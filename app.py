@@ -55,6 +55,10 @@ vencimiento = st.sidebar.selectbox(
     format_func=lambda x: f"{x} minuto(s)"
 )
 
+st.sidebar.caption(
+    "Las operaciones son simuladas."
+)
+
 # Actualización cada 2 minutos
 st_autorefresh(
     interval=120000,
@@ -73,6 +77,9 @@ if "pendientes_nitro" not in st.session_state:
 
 if "ultima_vela_revisada" not in st.session_state:
     st.session_state.ultima_vela_revisada = None
+
+if "ultima_senal_registrada" not in st.session_state:
+    st.session_state.ultima_senal_registrada = None
 
 if "mensajes" not in st.session_state:
     st.session_state.mensajes = []
@@ -137,7 +144,7 @@ def obtener_velas(api_key):
         .reset_index(drop=True)
     )
 
-    # No usar la vela que todavía se está formando
+    # No utilizar la vela que todavía se está formando
     ahora = pd.Timestamp.now(tz="UTC")
 
     df = df[
@@ -231,7 +238,40 @@ def calcular_indicadores(df):
     return df
 
 # ==================================================
-# REGISTRAR SEÑALES
+# RECUPERAR ULTIMA SEÑAL
+# ==================================================
+
+def recuperar_ultima_senal():
+    registros = []
+
+    for op in st.session_state.pendientes_nitro:
+        if op.get("senal") in ["CALL", "PUT"]:
+            registros.append((
+                pd.Timestamp(op["fecha_senal"]),
+                op["senal"]
+            ))
+
+    for op in st.session_state.operaciones_nitro:
+        if op.get("Señal") in ["CALL", "PUT"]:
+            registros.append((
+                pd.to_datetime(
+                    op["Fecha señal"],
+                    utc=True
+                ),
+                op["Señal"]
+            ))
+
+    if registros:
+        mas_reciente = max(
+            registros,
+            key=lambda x: x[0]
+        )
+        return mas_reciente[1]
+
+    return st.session_state.ultima_senal_registrada
+
+# ==================================================
+# REGISTRAR SEÑALES SIN REPETIR
 # ==================================================
 
 def registrar_senales(df, vencimiento):
@@ -245,6 +285,8 @@ def registrar_senales(df, vencimiento):
     else:
         ultima = pd.Timestamp(ultima).floor("min")
         nuevas = df[df["fecha"] > ultima]
+
+    ultima_senal = recuperar_ultima_senal()
 
     ids_existentes = {
         op.get("id")
@@ -260,6 +302,11 @@ def registrar_senales(df, vencimiento):
         senal = vela["senal"]
 
         if senal not in ["CALL", "PUT"]:
+            continue
+
+        # Evitar registrar dos señales iguales seguidas.
+        # ESPERAR no cambia la última señal aceptada.
+        if senal == ultima_senal:
             continue
 
         fecha = vela["fecha"]
@@ -280,6 +327,9 @@ def registrar_senales(df, vencimiento):
 
         ids_existentes.add(identificador)
 
+        ultima_senal = senal
+        st.session_state.ultima_senal_registrada = senal
+
     st.session_state.ultima_vela_revisada = (
         df.iloc[-1]["fecha"].isoformat()
     )
@@ -299,6 +349,11 @@ def resolver_operaciones(df):
 
     pendientes_restantes = []
 
+    ids_finalizados = {
+        op.get("ID")
+        for op in st.session_state.operaciones_nitro
+    }
+
     for operacion in st.session_state.pendientes_nitro:
         try:
             fecha_senal = pd.Timestamp(
@@ -307,10 +362,12 @@ def resolver_operaciones(df):
 
             minutos = int(operacion["vencimiento"])
 
+            # Entrada: apertura de la siguiente vela
             fecha_entrada = (
                 fecha_senal + pd.Timedelta(minutes=1)
             )
 
+            # Salida: cierre de la vela de vencimiento
             fecha_salida = (
                 fecha_senal + pd.Timedelta(minutes=minutos)
             )
@@ -368,13 +425,9 @@ def resolver_operaciones(df):
                 "Resultado": resultado
             }
 
-            ids_finalizados = {
-                op.get("ID")
-                for op in st.session_state.operaciones_nitro
-            }
-
             if registro["ID"] not in ids_finalizados:
                 st.session_state.operaciones_nitro.append(registro)
+                ids_finalizados.add(registro["ID"])
 
         except Exception as error:
             operacion["estado"] = "PENDIENTE"
@@ -409,8 +462,11 @@ try:
 
     datos = calcular_indicadores(datos)
 
-    registrar_senales(datos, vencimiento)
+    # Primero resolver las operaciones pendientes
     resolver_operaciones(datos)
+
+    # Después registrar las nuevas señales
+    registrar_senales(datos, vencimiento)
 
     vela = datos.iloc[-1]
 
@@ -426,7 +482,7 @@ try:
     c4.metric("EMA 50", f"{vela['EMA50']:.5f}")
 
     # ==================================================
-    # SEÑAL
+    # SEÑAL ACTUAL
     # ==================================================
 
     st.divider()
@@ -447,8 +503,13 @@ try:
         "siguiente vela disponible."
     )
 
+    st.caption(
+        "El filtro evita registrar señales CALL o PUT "
+        "iguales consecutivamente. ESPERAR no reinicia el filtro."
+    )
+
     # ==================================================
-    # PENDIENTES
+    # OPERACIONES PENDIENTES
     # ==================================================
 
     st.divider()
@@ -521,6 +582,7 @@ try:
         total = len(historial)
 
         a, b, c, d = st.columns(4)
+
         a.metric("Operaciones", total)
         b.metric("Ganadas", int(ganadas))
         c.metric("Perdidas", int(perdidas))
@@ -530,6 +592,7 @@ try:
 
         if evaluadas > 0:
             acierto = ganadas / evaluadas * 100
+
             st.metric(
                 "Porcentaje de acierto (sin empates)",
                 f"{acierto:.2f}%"
@@ -574,6 +637,7 @@ try:
     if st.button("🗑️ Borrar historial y pendientes"):
         st.session_state.operaciones_nitro = []
         st.session_state.pendientes_nitro = []
+        st.session_state.ultima_senal_registrada = None
         st.session_state.ultima_vela_revisada = (
             datos.iloc[-1]["fecha"].isoformat()
         )
