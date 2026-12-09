@@ -46,15 +46,10 @@ except Exception:
     API_KEY = ""
 
 # ==================================================
-# FUNCION PARA MOSTRAR FECHAS EN COLOMBIA
+# FECHAS EN HORARIO COLOMBIANO
 # ==================================================
 
 def hora_colombia(fecha, formato="%Y-%m-%d %H:%M"):
-    """
-    Las fechas se guardan internamente en UTC.
-    Esta función solamente las convierte para mostrarlas
-    en horario colombiano de 24 horas.
-    """
     fecha_utc = pd.to_datetime(fecha, utc=True)
     fecha_local = fecha_utc.tz_convert(ZONA_HORARIA)
     return fecha_local.strftime(formato)
@@ -175,6 +170,7 @@ def obtener_velas(api_key):
 
     return df.reset_index(drop=True)
 
+
 # ==================================================
 # INDICADORES
 # ==================================================
@@ -259,6 +255,7 @@ def calcular_indicadores(df):
 
     return df
 
+
 # ==================================================
 # RECUPERAR ULTIMA SEÑAL
 # ==================================================
@@ -292,8 +289,9 @@ def recuperar_ultima_senal():
 
     return st.session_state.ultima_senal_registrada
 
+
 # ==================================================
-# REGISTRAR SEÑALES Y PREPARAR ALERTAS
+# REGISTRAR SEÑALES
 # ==================================================
 
 def registrar_senales(df, vencimiento):
@@ -328,7 +326,6 @@ def registrar_senales(df, vencimiento):
         if senal not in ["CALL", "PUT"]:
             continue
 
-        # Evitar señales iguales consecutivas.
         if senal == ultima_senal:
             continue
 
@@ -354,14 +351,15 @@ def registrar_senales(df, vencimiento):
 
         ids_existentes.add(identificador)
 
-        # Guardar las fechas originales en UTC.
-        # La conversión a Colombia se hace al mostrarlas.
         alerta = {
             "id": identificador,
             "fecha": fecha.isoformat(),
             "fecha_entrada": fecha_entrada.isoformat(),
             "senal": senal,
-            "precio": round(float(vela["close"]), 5)
+            "par": "EUR/USD",
+            "precio_senal": round(float(vela["close"]), 5),
+            "precio_entrada": None,
+            "vencimiento": int(vencimiento)
         }
 
         alertas_nuevas.append(alerta)
@@ -374,6 +372,50 @@ def registrar_senales(df, vencimiento):
     )
 
     return alertas_nuevas
+
+
+# ==================================================
+# ACTUALIZAR PRECIO REAL DE ENTRADA DE LA VELA
+# ==================================================
+
+def actualizar_precios_alertas(df):
+    """
+    Busca la vela exacta de entrada y guarda su precio OPEN.
+    No utiliza el precio de una vela posterior.
+    """
+
+    if df.empty:
+        return
+
+    velas = {
+        pd.Timestamp(fila["fecha"]): fila
+        for _, fila in df.iterrows()
+    }
+
+    for alerta in st.session_state.alertas_nitro:
+
+        # Compatibilidad con alertas anteriores.
+        if "fecha_entrada" not in alerta:
+            alerta["fecha_entrada"] = (
+                pd.Timestamp(alerta["fecha"]) +
+                pd.Timedelta(minutes=1)
+            ).isoformat()
+
+        if "precio_entrada" not in alerta:
+            alerta["precio_entrada"] = None
+
+        fecha_entrada = pd.Timestamp(
+            alerta["fecha_entrada"]
+        ).floor("min")
+
+        vela_entrada = velas.get(fecha_entrada)
+
+        if vela_entrada is not None:
+            alerta["precio_entrada"] = round(
+                float(vela_entrada["open"]),
+                5
+            )
+
 
 # ==================================================
 # RESOLVER OPERACIONES
@@ -446,7 +488,6 @@ def resolver_operaciones(df):
                 pendientes_restantes.append(operacion)
                 continue
 
-            # Guardar las fechas en UTC.
             registro = {
                 "ID": operacion["id"],
                 "Fecha señal": fecha_senal.isoformat(),
@@ -469,6 +510,7 @@ def resolver_operaciones(df):
             pendientes_restantes.append(operacion)
 
     st.session_state.pendientes_nitro = pendientes_restantes
+
 
 # ==================================================
 # MERCADO EN VIVO
@@ -496,35 +538,42 @@ try:
 
     datos = calcular_indicadores(datos)
 
-    # Resolver operaciones pendientes.
     resolver_operaciones(datos)
 
-    # Registrar señales nuevas.
-    alertas_nuevas = registrar_senales(datos, vencimiento)
+    alertas_nuevas = registrar_senales(
+        datos,
+        vencimiento
+    )
 
-    # Mostrar notificaciones solo para señales nuevas.
     for alerta in alertas_nuevas:
         if alerta["senal"] == "CALL":
             st.toast(
-                f"NUEVA SEÑAL CALL | EUR/USD: {alerta['precio']}",
+                "NUEVA SEÑAL CALL | EUR/USD",
                 icon="🟢"
             )
-        elif alerta["senal"] == "PUT":
+        else:
             st.toast(
-                f"NUEVA SEÑAL PUT | EUR/USD: {alerta['precio']}",
+                "NUEVA SEÑAL PUT | EUR/USD",
                 icon="🔴"
             )
 
-        st.session_state.alertas_nitro.insert(0, alerta)
+        st.session_state.alertas_nitro.insert(
+            0,
+            alerta
+        )
 
-    # Guardar solamente las últimas 20 alertas.
     st.session_state.alertas_nitro = (
         st.session_state.alertas_nitro[:20]
     )
 
+    # Buscar el precio OPEN de la vela exacta de entrada.
+    actualizar_precios_alertas(datos)
+
     vela = datos.iloc[-1]
 
-    hora_ultima_vela = hora_colombia(vela["fecha"])
+    hora_ultima_vela = hora_colombia(
+        vela["fecha"]
+    )
 
     st.caption(
         f"Última vela cerrada: {hora_ultima_vela} hora Colombia"
@@ -565,7 +614,7 @@ try:
     )
 
     # ==================================================
-    # CONTADOR PARA LA SIGUIENTE VELA - COLOMBIA
+    # CONTADOR COLOMBIA
     # ==================================================
 
     st.divider()
@@ -602,49 +651,78 @@ try:
 
     st.caption(
         "El contador sigue la hora de Colombia (UTC-5). "
-        "Al llegar a cero comienza un nuevo minuto, pero los "
-        "datos de Twelve Data pueden llegar con retraso. "
-        "Confirma que la vela nueva esté disponible."
+        "Twelve Data puede publicar los datos con retraso."
     )
 
     st.info(
-        "El contador no es una orden de entrada. NITRO JUAN "
-        "actualiza los datos del proveedor mediante una consulta "
-        "con caché y no garantiza una señal nueva en cada vela."
+        "El contador no es una orden de entrada. "
+        "Los datos tienen caché y no garantizan una señal nueva en cada vela."
     )
 
     # ==================================================
-    # CENTRO DE ALERTAS - COLOMBIA
+    # CENTRO DE ALERTAS MEJORADO
     # ==================================================
 
     st.divider()
     st.header("🔔 CENTRO DE ALERTAS")
 
     if st.session_state.alertas_nitro:
+
         for alerta in st.session_state.alertas_nitro[:10]:
 
             fecha_local = hora_colombia(
-                alerta["fecha"]
+                alerta["fecha"],
+                "%H:%M"
             )
 
             entrada_local = hora_colombia(
-                alerta["fecha_entrada"]
+                alerta["fecha_entrada"],
+                "%H:%M"
             )
 
-            mensaje = (
-                f"Hora de señal: {fecha_local} | "
-                f"Entrada prevista: {entrada_local} | "
-                f"Precio: {alerta['precio']}"
+            precio_entrada = alerta.get(
+                "precio_entrada"
             )
 
             if alerta["senal"] == "CALL":
-                st.success(
-                    f"🟢 CALL | {mensaje}"
-                )
+                st.success("🟢 NUEVA SEÑAL CALL")
             else:
-                st.error(
-                    f"🔴 PUT | {mensaje}"
+                st.error("🔴 NUEVA SEÑAL PUT")
+
+            a, b = st.columns(2)
+
+            with a:
+                st.write("**Par**")
+                st.write("EUR/USD")
+
+                st.write("**Precio de entrada**")
+
+                if precio_entrada is not None:
+                    st.write(f"`{precio_entrada:.5f}`")
+                else:
+                    st.warning("Esperando vela de entrada...")
+
+                st.write("**Hora de señal**")
+                st.write(fecha_local)
+
+            with b:
+                st.write("**Hora de entrada**")
+                st.write(entrada_local)
+
+                st.write("**Vencimiento**")
+                st.write(
+                    f"{alerta['vencimiento']} minuto(s)"
                 )
+
+                st.write("**Estado del precio**")
+
+                if precio_entrada is not None:
+                    st.write("Precio de entrada registrado")
+                else:
+                    st.write("Pendiente de confirmación")
+
+            st.divider()
+
     else:
         st.info(
             "Todavía no hay alertas nuevas. "
@@ -652,8 +730,9 @@ try:
         )
 
     st.caption(
-        "Todas las horas de las alertas están expresadas "
-        "en horario colombiano de 24 horas."
+        "Horas de Colombia en formato de 24 horas. "
+        "El precio de entrada corresponde a la apertura "
+        "de la vela siguiente a la señal, según Twelve Data."
     )
 
     # ==================================================
@@ -746,8 +825,6 @@ try:
 
         st.subheader("📚 Historial de operaciones")
 
-        # Convertir una copia para mostrar Colombia.
-        # El historial original permanece en UTC.
         historial_mostrar = historial.iloc[::-1].copy()
 
         for columna in [
