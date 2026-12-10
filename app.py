@@ -240,6 +240,12 @@ def calcular_indicadores(df):
 
     df = df.copy()
 
+    # Medias móviles: EMA20 para tendencia corta y EMA50 para tendencia base.
+    df["EMA20"] = df["close"].ewm(
+        span=20,
+        adjust=False
+    ).mean()
+
     df["EMA50"] = df["close"].ewm(
         span=50,
         adjust=False
@@ -261,6 +267,8 @@ def calcular_indicadores(df):
         span=9,
         adjust=False
     ).mean()
+
+    df["MACD_HIST"] = df["MACD"] - df["MACD_SIGNAL"]
 
     cambio = df["close"].diff()
 
@@ -297,24 +305,45 @@ def calcular_indicadores(df):
         "RSI"
     ] = 50
 
+    # Puntuación de confirmación: seis criterios independientes.
+    # No representa una probabilidad de ganar.
+    df["PUNTOS_CALL"] = (
+        (df["close"] > df["EMA20"]).astype(int) +
+        (df["EMA20"] > df["EMA50"]).astype(int) +
+        (df["MACD"] > df["MACD_SIGNAL"]).astype(int) +
+        (df["MACD"] > 0).astype(int) +
+        ((df["RSI"] >= 50) & (df["RSI"] <= 68)).astype(int) +
+        (df["close"] > df["open"]).astype(int)
+    )
+
+    df["PUNTOS_PUT"] = (
+        (df["close"] < df["EMA20"]).astype(int) +
+        (df["EMA20"] < df["EMA50"]).astype(int) +
+        (df["MACD"] < df["MACD_SIGNAL"]).astype(int) +
+        (df["MACD"] < 0).astype(int) +
+        ((df["RSI"] >= 32) & (df["RSI"] <= 50)).astype(int) +
+        (df["close"] < df["open"]).astype(int)
+    )
+
+    # Se requieren al menos 4 de 6 confirmaciones y ventaja clara
+    # frente al puntaje contrario. En caso contrario, ESPERAR.
     call = (
-        (df["close"] > df["EMA50"]) &
-        (df["MACD"] > df["MACD_SIGNAL"]) &
-        (df["RSI"] >= 50) &
-        (df["RSI"] <= 70)
+        (df["PUNTOS_CALL"] >= 4) &
+        (df["PUNTOS_CALL"] > df["PUNTOS_PUT"])
     )
 
     put = (
-        (df["close"] < df["EMA50"]) &
-        (df["MACD"] < df["MACD_SIGNAL"]) &
-        (df["RSI"] >= 30) &
-        (df["RSI"] <= 50)
+        (df["PUNTOS_PUT"] >= 4) &
+        (df["PUNTOS_PUT"] > df["PUNTOS_CALL"])
     )
 
     df["senal"] = "ESPERAR"
-
     df.loc[call, "senal"] = "CALL"
     df.loc[put, "senal"] = "PUT"
+
+    df["FUERZA_SENAL"] = 0
+    df.loc[call, "FUERZA_SENAL"] = df.loc[call, "PUNTOS_CALL"]
+    df.loc[put, "FUERZA_SENAL"] = df.loc[put, "PUNTOS_PUT"]
 
     return df
 
@@ -712,12 +741,13 @@ try:
         f"Última vela cerrada: {hora_ultima_vela} hora Colombia"
     )
 
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5 = st.columns(5)
 
     c1.metric("EUR/USD", f"{vela['close']:.5f}")
     c2.metric("RSI 14", f"{vela['RSI']:.2f}")
     c3.metric("MACD", f"{vela['MACD']:.6f}")
-    c4.metric("EMA 50", f"{vela['EMA50']:.5f}")
+    c4.metric("EMA 20", f"{vela['EMA20']:.5f}")
+    c5.metric("EMA 50", f"{vela['EMA50']:.5f}")
 
     # ==================================================
     # SEÑAL ACTUAL
@@ -727,6 +757,9 @@ try:
     st.header("🎯 SEÑAL DE NITRO JUAN")
 
     senal = vela["senal"]
+    puntos_call = int(vela["PUNTOS_CALL"])
+    puntos_put = int(vela["PUNTOS_PUT"])
+    fuerza = int(vela["FUERZA_SENAL"])
 
     if senal == "CALL":
         st.markdown(
@@ -753,9 +786,16 @@ try:
         "para dar tiempo al aviso anticipado."
     )
 
+    st.info(
+        f"Confirmaciones: CALL {puntos_call}/6 · PUT {puntos_put}/6. "
+        f"Fuerza de la señal actual: {fuerza}/6. "
+        "Se exigen al menos 4 de 6 criterios y ventaja sobre la dirección contraria. "
+        "La puntuación mide coincidencia de indicadores, no probabilidad de ganar."
+    )
+
     st.caption(
-        "El filtro evita registrar señales CALL o PUT "
-        "iguales consecutivamente. ESPERAR no reinicia el filtro."
+        "El filtro evita registrar señales CALL o PUT iguales consecutivamente. "
+        "ESPERAR no reinicia el filtro. Las señales se calculan con velas cerradas."
     )
 
     # ==================================================
@@ -1058,7 +1098,7 @@ try:
     grafico = grafico.set_index("fecha")
 
     st.line_chart(
-        grafico[["close", "EMA50"]]
+        grafico[["close", "EMA20", "EMA50"]]
     )
 
     # ==================================================
