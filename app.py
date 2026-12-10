@@ -401,14 +401,22 @@ def registrar_senales(df, vencimiento):
         if identificador in ids_existentes:
             continue
 
-        # La entrada se programa dos minutos después
-        # del inicio de la vela de señal.
-        # Esto deja tiempo para confirmar la señal
-        # y avisar 30 segundos antes de la entrada.
-
+        # Programar la entrada tres minutos después del
+        # inicio de la vela de señal. Esto deja más margen
+        # para que el proveedor publique la vela cerrada y
+        # para que el usuario reciba el aviso anticipado.
         fecha_entrada = (
-            fecha + pd.Timedelta(minutes=2)
+            fecha + pd.Timedelta(minutes=3)
         )
+
+        # No crear señales que ya estén demasiado cerca
+        # de la entrada o que hayan quedado atrasadas.
+        ahora_utc = pd.Timestamp.now(tz="UTC")
+        segundos_disponibles = (
+            fecha_entrada - ahora_utc
+        ).total_seconds()
+        if segundos_disponibles <= 60:
+            continue
 
         st.session_state.pendientes_nitro.append({
             "id": identificador,
@@ -481,7 +489,7 @@ def actualizar_precios_alertas(df):
 
 
 # ==================================================
-# AVISO 30 SEGUNDOS ANTES
+# AVISO 60 SEGUNDOS ANTES
 # ==================================================
 
 def actualizar_avisos_preparacion():
@@ -501,14 +509,14 @@ def actualizar_avisos_preparacion():
             fecha_entrada - ahora
         ).total_seconds()
 
-        # Aviso una sola vez.
-        if 0 < segundos <= 30:
+        # Aviso una sola vez, con un minuto de anticipación.
+        if 0 < segundos <= 60:
 
             if not alerta.get("aviso_30_segundos", False):
 
                 st.toast(
                     f"PREPÁRATE: {alerta['senal']} EUR/USD. "
-                    "Entrada en menos de 30 segundos.",
+                    "Entrada en menos de 60 segundos.",
                     icon="⚡"
                 )
 
@@ -826,7 +834,7 @@ try:
                 pd.Timestamp.now(tz="UTC")
             ).total_seconds()
 
-            if 0 < segundos_entrada <= 30:
+            if 0 < segundos_entrada <= 60:
 
                 st.warning(
                     "⚡ PREPÁRATE PARA ENTRAR — "
@@ -834,11 +842,11 @@ try:
                     f"Faltan {math.ceil(segundos_entrada)} segundos"
                 )
 
-            elif segundos_entrada > 30:
+            elif segundos_entrada > 60:
 
                 st.info(
                     "⏳ Entrada programada. "
-                    "El aviso aparecerá 30 segundos antes."
+                    "El aviso aparecerá 60 segundos antes."
                 )
 
             else:
@@ -892,8 +900,10 @@ try:
         )
 
     st.caption(
-        "Horas de Colombia. El precio de entrada corresponde "
-        "a la apertura de la vela programada según Twelve Data."
+        "Horas de Colombia. El precio de entrada se verifica "
+        "con la apertura de la vela programada según Twelve Data. "
+        "Como el proveedor puede publicar las velas cerradas con retraso, "
+        "usa el simulador para practicar y no como instrucción de operación real."
     )
 
     # ==================================================
